@@ -1,65 +1,171 @@
 # Деплой на VPS (Ubuntu 24.04, без Docker)
 
-Инструкция разворачивает бота в собственной папке и под собственным системным
-пользователем — изолированно от других ботов на том же сервере (например,
-если у тебя уже есть `/opt/kino-bot` под пользователем `kino`, этот бот их не
-трогает и работает независимо).
+Подробная, по шагам инструкция — рассчитана на то, что ты впервые
+настраиваешь такой сервер. Бот будет жить в собственной папке и под
+собственным системным пользователем — изолированно от других ботов на том
+же сервере (например, если у тебя уже есть `/opt/kino-bot` под пользователем
+`kino`, этот бот их не трогает и работает независимо).
 
-Бот запускается как `systemd`-сервис: стартует автоматически при перезагрузке
-сервера и перезапускается сам при падении — работает без твоего компьютера.
+Бот запускается как `systemd`-сервис: стартует автоматически при
+перезагрузке сервера и перезапускается сам при падении — работает без
+твоего компьютера.
 
-## 1. Системные зависимости
+## 0. Что у тебя должно быть на руках
+
+После оплаты VPS хостинг (например, AdminVPS) присылает на почту:
+- **IP-адрес сервера** (четыре числа через точку, например `185.1.2.3`)
+- **Логин** — почти всегда `root`
+- **Пароль** (или приватный SSH-ключ, если выбирал такой способ при заказе)
+
+Если письма нет или данные не пришли — это вопрос к поддержке хостинга
+(«Связь с нами» в их личном кабинете), не ко мне.
+
+## 1. Первое подключение по SSH
+
+На Mac открой **Terminal** и выполни (замени IP на свой):
 
 ```bash
-sudo apt update
-sudo apt install -y python3.12-venv python3-pip ffmpeg git
+ssh root@185.1.2.3
 ```
 
-`python3.12-venv` нужен отдельно — Ubuntu не включает модуль `venv` в базовый
-пакет Python.
+Первый раз терминал спросит что-то вроде:
+```
+The authenticity of host '185.1.2.3' can't be established... Are you sure you want to continue connecting (yes/no)?
+```
+Пиши `yes` и жми Enter — это нормально, так подтверждается, что ты
+доверяешь этому серверу при первом подключении.
 
-## 2. Отдельный пользователь и папка
+Дальше попросит пароль — вставь тот, что прислал хостинг (при вводе пароля в
+терминале символы **не отображаются вообще**, даже точками — это нормально,
+просто вставь и нажми Enter).
+
+Если всё верно — увидишь приглашение вида `root@имя-сервера:~#`. Это
+значит, ты подключился и работаешь прямо на сервере.
+
+## 2. Первым делом после входа
+
+Смени пароль root на свой (хостинговый пароль из письма лучше не оставлять
+надолго):
 
 ```bash
-sudo useradd --system --shell /usr/sbin/nologin --create-home --home-dir /opt/roundary roundary
+passwd
+```
+Спросит новый пароль дважды.
+
+Обнови систему:
+
+```bash
+apt update && apt upgrade -y
 ```
 
-Это создаёт системного пользователя `roundary` (без возможности интерактивного
-входа) с домашней папкой `/opt/roundary` — параллельно и независимо от
-`/opt/kino-bot`/`kino`.
+Это может занять пару минут — дождись, пока вернётся приглашение `#`.
 
-## 3. Клонирование и зависимости
+## 3. Системные зависимости
 
 ```bash
-sudo -u roundary git clone https://github.com/Daut-cpu/roundary.git /opt/roundary/app
+apt install -y python3.12-venv python3-pip ffmpeg git
+```
+
+Что это такое:
+- `python3.12-venv` — модуль для изолированных Python-окружений (нужен
+  отдельно, Ubuntu не включает его в базовый `python3`)
+- `ffmpeg` — им бот конвертирует видео в кружочек
+- `git` — чтобы скачать код бота с GitHub
+
+Проверь, что всё встало:
+```bash
+ffmpeg -version
+git --version
+python3.12 --version
+```
+Каждая команда должна вывести номер версии, а не `command not found`.
+
+## 4. Отдельный пользователь и папка для бота
+
+```bash
+useradd --system --shell /usr/sbin/nologin --create-home --home-dir /opt/roundary roundary
+```
+
+Разбор команды:
+- `useradd ... roundary` — создаёт нового системного пользователя с именем
+  `roundary`
+- `--shell /usr/sbin/nologin` — ему нельзя будет зайти интерактивно (это
+  технический пользователь только для запуска бота, не для входа по SSH)
+- `--create-home --home-dir /opt/roundary` — домашняя папка будет
+  `/opt/roundary`, а не стандартная `/home/roundary`
+
+Эта команда ничего не выводит, если всё прошло успешно. Проверить, что
+пользователь появился:
+```bash
+id roundary
+```
+Должно показать что-то вроде `uid=999(roundary) gid=999(roundary) ...`.
+
+## 5. Клонирование репозитория и зависимости Python
+
+```bash
+su - roundary -s /bin/bash -c "git clone https://github.com/Daut-cpu/roundary.git /opt/roundary/app"
 cd /opt/roundary/app
-sudo -u roundary python3.12 -m venv .venv
-sudo -u roundary .venv/bin/pip install -r requirements.txt
+su - roundary -s /bin/bash -c "cd /opt/roundary/app && python3.12 -m venv .venv"
+su - roundary -s /bin/bash -c "cd /opt/roundary/app && .venv/bin/pip install -r requirements.txt"
 ```
 
-## 4. Конфигурация (токен, куки)
+(`su - roundary -s /bin/bash -c "..."` — выполнить команду от имени
+пользователя `roundary`, а не `root`, чтобы все файлы бота ему и
+принадлежали.)
+
+Последняя команда выведет много строк установки пакетов (`aiogram`,
+`yt-dlp` и т.д.) и в конце — что-то вроде `Successfully installed ...`.
+Если видишь это — всё встало правильно.
+
+## 6. Конфигурация (токен, куки)
 
 ```bash
-sudo -u roundary cp .env.example .env
-sudo -u roundary nano .env
-# впиши BOT_TOKEN=<токен от @BotFather>
-
-sudo chmod 600 /opt/roundary/app/.env
+cd /opt/roundary/app
+cp .env.example .env
+nano .env
 ```
 
-Если нужна авторизация для Instagram/Facebook (см. README) — положи
-`cookies.txt` туда же и тоже закрой права:
+Откроется текстовый редактор `nano` прямо в терминале. Там будет строка:
+```
+BOT_TOKEN=123456:your-telegram-bot-token
+```
+
+Поменяй `123456:your-telegram-bot-token` на свой реальный токен из
+[@BotFather](https://t.me/BotFather) (`/mybots` → твой бот → **API Token**).
+
+Сохранить и выйти из `nano`: **Ctrl+O** (сохранить), **Enter** (подтвердить
+имя файла), **Ctrl+X** (выйти).
+
+Закрой права на файл, чтобы его не мог прочитать никакой другой пользователь
+сервера (включая `kino`, если он там есть):
 
 ```bash
-sudo chmod 600 /opt/roundary/app/cookies.txt   # если используешь
+chown roundary:roundary .env
+chmod 600 .env
 ```
 
-`chmod 600` — файл читает только владелец (`roundary`), остальные
-пользователи сервера (включая `kino`) доступа к токену/кукам не получат.
+Если нужна авторизация для скачивания из Instagram/Facebook (см. основной
+`README.md` — там подробно про экспорт `cookies.txt`) — положи файл туда же:
 
-## 5. systemd-сервис
+```bash
+nano cookies.txt
+# вставь содержимое экспортированного файла, сохрани (Ctrl+O, Enter, Ctrl+X)
 
-Создай `/etc/systemd/system/roundary-bot.service`:
+chown roundary:roundary cookies.txt
+chmod 600 cookies.txt
+```
+
+## 7. systemd-сервис — чтобы бот жил сам по себе
+
+Создай файл сервиса:
+
+```bash
+nano /etc/systemd/system/roundary-bot.service
+```
+
+Вставь туда целиком (в `nano` можно вставить текст обычным Cmd+V, если
+подключаешься через Terminal.app на Mac):
 
 ```ini
 [Unit]
@@ -82,37 +188,96 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-Применить и запустить:
+Сохрани и выйди (Ctrl+O, Enter, Ctrl+X).
+
+Что означают основные строки:
+- `User=roundary` — сервис работает от имени нашего технического
+  пользователя, не от root (безопаснее)
+- `WorkingDirectory` — откуда запускается бот (чтобы он нашёл `.env`,
+  `cookies.txt` рядом с собой)
+- `ExecStart` — что именно запускать: python из нашего venv + `bot.py`
+- `Restart=on-failure` / `RestartSec=5` — если бот упадёт с ошибкой,
+  systemd подождёт 5 секунд и перезапустит его сам
+- `WantedBy=multi-user.target` — часть автозапуска при загрузке сервера
+
+Зарегистрировать сервис и запустить:
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now roundary-bot
-sudo systemctl status roundary-bot
+systemctl daemon-reload
+systemctl enable --now roundary-bot
 ```
 
-`enable --now` — одновременно запускает сейчас и включает автозапуск при
-перезагрузке сервера.
+`enable --now` — одновременно: запустить прямо сейчас и включить
+автозапуск при каждой перезагрузке сервера.
 
-## 6. Логи
+## 8. Проверка, что всё работает
 
 ```bash
-sudo journalctl -u roundary-bot -f
+systemctl status roundary-bot
 ```
 
-(`Ctrl+C` — выйти из просмотра, сам сервис при этом продолжает работать).
+Ищи зелёную надпись **active (running)**. Пример хорошего вывода:
+```
+● roundary-bot.service - Roundary Telegram bot (video note + link downloader)
+     Loaded: loaded (/etc/systemd/system/roundary-bot.service; enabled; ...)
+     Active: active (running) since ...
+```
 
-## 7. Обновление бота (новая версия кода)
+Если видишь **failed** или **inactive** — смотри логи (следующий пункт),
+там будет видна причина (чаще всего — опечатка в токене).
+
+Дальше просто напиши боту в Telegram `/start` — если появилось меню,
+деплой завершён успешно.
+
+(Выйти из экрана `status`, если он завис на весь экран — клавиша `q`.)
+
+## 9. Логи
+
+```bash
+journalctl -u roundary-bot -f
+```
+
+Покажет живой поток логов — удобно, пока тестируешь бота после установки.
+`Ctrl+C` — выйти из просмотра, сам сервис при этом продолжает работать.
+
+Посмотреть только последние 50 строк без режима "вживую":
+```bash
+journalctl -u roundary-bot -n 50 --no-pager
+```
+
+## 10. Обновление бота (когда вышла новая версия кода)
 
 ```bash
 cd /opt/roundary/app
-sudo -u roundary git pull
-sudo -u roundary .venv/bin/pip install -r requirements.txt
-sudo systemctl restart roundary-bot
+su - roundary -s /bin/bash -c "cd /opt/roundary/app && git pull"
+su - roundary -s /bin/bash -c "cd /opt/roundary/app && .venv/bin/pip install -r requirements.txt"
+systemctl restart roundary-bot
 ```
 
-## 8. Остановка/перезапуск вручную
+## 11. Управление сервисом вручную
 
 ```bash
-sudo systemctl stop roundary-bot
-sudo systemctl restart roundary-bot
+systemctl stop roundary-bot      # остановить
+systemctl start roundary-bot     # запустить
+systemctl restart roundary-bot   # перезапустить
+systemctl disable roundary-bot   # убрать из автозапуска (сам сервис не трогает)
 ```
+
+## 12. Частые проблемы
+
+**`systemctl status` показывает `failed`** — смотри
+`journalctl -u roundary-bot -n 50 --no-pager`, там будет конкретная ошибка
+Python (чаще всего — неверный `BOT_TOKEN` в `.env`, см. раздел 6).
+
+**Бот не отвечает, в логах тишина** — проверь, что сервер вообще достаёт
+до `api.telegram.org`:
+```bash
+curl -I https://api.telegram.org
+```
+Если зависает/не отвечает — возможно, провайдер/дата-центр блокирует
+Telegram в этой стране, тогда нужен другой дата-центр или VPN на сервере
+(отдельная тема, не вопрос кода бота).
+
+**Команды `su -u roundary` или `sudo -u roundary` требуют пароль** — ты,
+скорее всего, уже вошёл не как `root`. Добавь `sudo` перед командой, или
+залогинься заново как `root`.
