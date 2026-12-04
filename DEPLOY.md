@@ -178,6 +178,7 @@ Type=simple
 User=roundary
 Group=roundary
 WorkingDirectory=/opt/roundary/app
+Environment="PATH=/opt/roundary/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/opt/roundary/app/.venv/bin/python /opt/roundary/app/bot.py
 Restart=on-failure
 RestartSec=5
@@ -195,6 +196,10 @@ WantedBy=multi-user.target
   пользователя, не от root (безопаснее)
 - `WorkingDirectory` — откуда запускается бот (чтобы он нашёл `.env`,
   `cookies.txt` рядом с собой)
+- `Environment="PATH=..."` — без этого бот не найдёт `yt-dlp`. `ffmpeg`
+  стоит системно (через `apt`), а `yt-dlp` живёт только внутри venv
+  (`.venv/bin/yt-dlp`), и эта папка не входит в PATH systemd-сервиса по
+  умолчанию, даже если `ExecStart` указывает python из того же venv
 - `ExecStart` — что именно запускать: python из нашего venv + `bot.py`
 - `Restart=on-failure` / `RestartSec=5` — если бот упадёт с ошибкой,
   systemd подождёт 5 секунд и перезапустит его сам
@@ -264,6 +269,15 @@ systemctl disable roundary-bot   # убрать из автозапуска (с�
 ```
 
 ## 12. Частые проблемы
+
+**Бот пишет «yt-dlp не установлен на сервере»**, хотя `pip install -r
+requirements.txt` прошёл без ошибок — значит, в unit-файле нет строки
+`Environment="PATH=..."` из раздела 7 (или ты правил unit-файл до её
+появления в этой инструкции). Добавь эту строку, затем:
+```bash
+systemctl daemon-reload
+systemctl restart roundary-bot
+```
 
 **`systemctl status` показывает `failed`** — смотри
 `journalctl -u roundary-bot -n 50 --no-pager`, там будет конкретная ошибка
