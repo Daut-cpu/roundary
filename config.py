@@ -2,7 +2,10 @@ import os
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# override=True: .env must win over a stale value already sitting in the
+# process environment (an old shell export, a hardcoded IDE run-config
+# variable, etc.) -- otherwise load_dotenv() silently keeps the old one.
+load_dotenv(override=True)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
