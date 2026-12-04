@@ -1,4 +1,4 @@
-# dautkorsaya — Telegram video note bot
+# Telegram video note bot
 
 Telegram-бот на aiogram, который принимает видео и возвращает его в виде
 video note (кружочка).
