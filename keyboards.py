@@ -12,6 +12,7 @@ def main_menu() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_DOWNLOAD_LINK)],
         ],
         resize_keyboard=True,
+        is_persistent=True,
     )
 
 
@@ -19,4 +20,5 @@ def cancel_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=BTN_CANCEL)]],
         resize_keyboard=True,
+        is_persistent=True,
     )
