@@ -5,3 +5,5 @@ venv/
 .env
 *.log
 tmp/
+cookies.txt
+.idea/

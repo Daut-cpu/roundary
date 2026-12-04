@@ -7,6 +7,7 @@ import time
 import uuid
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import FSInputFile, Message
@@ -28,13 +29,56 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
+async def _safe_edit(status: Message, text: str) -> None:
+    """Edit the status message, falling back to a new reply if Telegram refuses the edit.
+
+    Covers both API-level rejections (e.g. "message can't be edited" if it
+    was deleted or too much time passed) and transient network errors --
+    either way we still want the user to see the final result instead of an
+    unhandled exception.
+    """
+    try:
+        await status.edit_text(text)
+    except TelegramAPIError:
+        logger.warning("Could not edit status message, sending a new one instead")
+        try:
+            await status.answer(text)
+        except TelegramAPIError:
+            logger.exception("Could not send fallback status message either")
+
+
+async def _safe_delete(status: Message) -> None:
+    try:
+        await status.delete()
+    except TelegramAPIError:
+        pass
+
+
+async def _send_with_retry(send, attempts: int = 3, delay_seconds: float = 3.0):
+    """Retry a Telegram send call a couple of times before giving up.
+
+    The result (converted/downloaded video) is expensive to produce, so a
+    one-off network blip at the very last step (like a dropped connection to
+    api.telegram.org) shouldn't throw it away.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return await send()
+        except TelegramAPIError:
+            if attempt == attempts:
+                raise
+            logger.warning("Send attempt %d/%d failed, retrying...", attempt, attempts)
+            await asyncio.sleep(delay_seconds)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         "Привет! Выбери, что нужно сделать:\n\n"
         f"{BTN_VIDEO_NOTE} — превратить видео в кружочек\n"
-        f"{BTN_DOWNLOAD_LINK} — скачать видео по ссылке из Instagram или Facebook",
+        f"{BTN_DOWNLOAD_LINK} — скачать видео по ссылке "
+        "(Instagram, Facebook, YouTube, TikTok)",
         reply_markup=main_menu(),
     )
 
@@ -52,7 +96,7 @@ async def prompt_video_note(message: Message, state: FSMContext) -> None:
 async def prompt_download_link(message: Message, state: FSMContext) -> None:
     await state.set_state(DownloadLink.waiting_for_url)
     await message.answer(
-        "Пришли ссылку на видео из Instagram или Facebook.",
+        "Пришли ссылку на видео из Instagram, Facebook, YouTube или TikTok.",
         reply_markup=cancel_menu(),
     )
 
@@ -80,7 +124,7 @@ async def _download_with_progress(url: str, work_dir: str, status: Message) -> s
             elapsed = int(time.monotonic() - started)
             try:
                 await status.edit_text(f"⏳ Скачиваю видео по ссылке... ({elapsed}с)")
-            except Exception:
+            except TelegramAPIError:
                 pass
 
 
@@ -93,7 +137,7 @@ async def handle_link(message: Message, state: FSMContext) -> None:
     url = normalize_url(message.text)
     if not is_supported_link(url):
         await message.reply(
-            "Это не похоже на ссылку из Instagram или Facebook. "
+            "Это не похоже на ссылку из Instagram, Facebook, YouTube или TikTok. "
             "Пришли корректную ссылку или нажми «Отмена»."
         )
         return
@@ -107,17 +151,17 @@ async def handle_link(message: Message, state: FSMContext) -> None:
             video_path = await _download_with_progress(url, work_dir, status)
         except DownloadError:
             logger.exception("Failed to download video from %s", url)
-            await status.edit_text("❌ Не удалось скачать видео по этой ссылке.")
+            await _safe_edit(status, "❌ Не удалось скачать видео по этой ссылке.")
             return
 
         try:
-            await message.reply_video(FSInputFile(video_path))
+            await _send_with_retry(lambda: message.reply_video(FSInputFile(video_path)))
         except Exception:
             logger.exception("Failed to send downloaded video from %s", url)
-            await status.edit_text("❌ Видео скачано, но не отправилось (возможно, слишком большое).")
+            await _safe_edit(status, "❌ Видео скачано, но не отправилось (возможно, слишком большое).")
             return
 
-        await status.delete()
+        await _safe_delete(status)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -143,24 +187,24 @@ async def _process_video(message: Message, bot: Bot, file_id: str, file_size: in
             await bot.download_file(tg_file.file_path, destination=input_path)
         except Exception:
             logger.exception("Failed to download file %s", file_id)
-            await status.edit_text("❌ Не удалось скачать видео из Telegram.")
+            await _safe_edit(status, "❌ Не удалось скачать видео из Telegram.")
             return
 
         try:
             await convert_to_video_note(input_path, output_path)
         except ConversionError:
             logger.exception("ffmpeg failed to convert %s", file_id)
-            await status.edit_text("❌ Не получилось сконвертировать это видео.")
+            await _safe_edit(status, "❌ Не получилось сконвертировать это видео.")
             return
 
         try:
-            await message.reply_video_note(FSInputFile(output_path))
+            await _send_with_retry(lambda: message.reply_video_note(FSInputFile(output_path)))
         except Exception:
             logger.exception("Failed to send video note for %s", file_id)
-            await status.edit_text("❌ Видео сконвертировано, но не отправилось.")
+            await _safe_edit(status, "❌ Видео сконвертировано, но не отправилось.")
             return
 
-        await status.delete()
+        await _safe_delete(status)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
